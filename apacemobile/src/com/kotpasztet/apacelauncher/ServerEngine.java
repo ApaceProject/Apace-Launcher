@@ -177,17 +177,28 @@ public final class ServerEngine {
         return out;
     }
 
+    /**
+     * Pełne cmdline procesu (argv z NUL-ami zamienionymi na spacje). Pętla
+     * odczytu (do 64 KB): pojedynczy read() z /proc może zwrócić dane
+     * częściowo, a detekcja żywotności (environmentStatus) zależy od pełnej
+     * treści argv.
+     */
     private static String readCmdline(int pid) {
         try {
-            byte[] buf = new byte[8192];
             FileInputStream in = new FileInputStream("/proc/" + pid + "/cmdline");
-            int n = in.read(buf);
-            in.close();
-            if (n <= 0) return "";
-            for (int i = 0; i < n; i++) if (buf[i] == 0) buf[i] = (byte) ' ';
-            return new String(buf, 0, n, "UTF-8");
+            try {
+                java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                while (bo.size() < 65536 && (n = in.read(buf)) > 0) bo.write(buf, 0, n);
+                byte[] data = bo.toByteArray();
+                for (int i = 0; i < data.length; i++) if (data[i] == 0) data[i] = (byte) ' ';
+                return new String(data, 0, data.length, "UTF-8");
+            } finally {
+                in.close();
+            }
         } catch (Exception e) {
-            return "";
+            return ""; // inny UID (EACCES), zombie albo proces właśnie zakończony
         }
     }
 
@@ -200,16 +211,142 @@ public final class ServerEngine {
         os.flush();
     }
 
+    // ── Liveness środowiska dla auto-stopu (fail-safe) ─────────────────────
+
+    /** Składowe sygnałów życia środowiska — wynik environmentStatus(). */
+    public static class EnvStatus {
+        /** Uchwyt Process (proot) z beginStart nadal żyje. */
+        public boolean prootHandle;
+        /** Procesy środowiska w /proc z HOST-ścieżką rootfs/current (w praktyce
+         * tylko wrapper proot — patrz environmentStatus()). */
+        public int envProcs;
+        /** Dowolny proces z binarną „java” w cmdline (JVM Fabric). */
+        public boolean javaProcess;
+        /** Panel/API/bridge nasłuchują (TCP LISTEN) albo Bedrock UDP 19132 związany. */
+        public boolean portsListening;
+        /** /proc nieczytelny → żywotność nieznana → traktuj środowisko jako żywe. */
+        public boolean uncertain;
+
+        /** true, gdy środowisko działa LUB detekcja jest niepewna (fail-safe). */
+        public boolean alive() {
+            return prootHandle || envProcs > 0 || javaProcess || portsListening || uncertain;
+        }
+    }
+
     /**
-     * Czy serwer Java (JVM Fabric/Minecraft) działa: cmdline procesów środowiska
-     * zawiera binarkę java (proot pokazuje w cmdline realne ścieżki rootfs).
+     * Pełna, FAIL-SAFE diagnoza „czy środowisko serwera faktycznie działa”,
+     * używana przez auto-stop idle.
+     *
+     * Tło incydentu 2026-11-28 19:09: javaServerRunning() patrzył wyłącznie na
+     * procesy findEnvProcesses(), czyli cmdline zawierające HOST-ścieżki
+     * rootfs/current — ale PRoot NIE przepisuje argv potomków, więc procesy
+     * wewnątrz proot (bash, .NET, JVM) mają w /proc/PID/cmdline WYŁĄCZNIE
+     * ścieżki gościa („/usr/bin/java …”, „/apace/…”). Jedyne dopasowanie to
+     * wrapper proot, a w jego argv nie ma tokena „java” → „Java server off”
+     * kłamał przy KAŻDYM działającym serwerze Fabric (zweryfikowano na proot
+     * 5.3.0: potomek ma w cmdline „/bin/sleep 300”, nie host-ścieżkę).
+     *
+     * Sygnały (niezależne, dowolny → środowisko żyje):
+     *  1. prootHandle — uchwyt Process z beginStart; najtańszy, ale pole
+     *     „process” może być nietrafne (np. po restarcie procesu apki przy
+     *     nadal żywym proocie), dlatego nigdy nie wystarcza sam;
+     *  2. envProcs — ten sam mechanizm, który loguje „Killed environment
+     *     processes: N” (killTree): cmdline z host-ścieżką rootfs/current;
+     *  3. javaProcess — PEŁNY skan /proc z tokenem binarki „java”. Na
+     *     Androidzie czytelne są tylko procesy tego samego UID (całe drzewo
+     *     proot), inne aplikacje dają EACCES → pominięte, więc wynik dotyczy
+     *     naszego drzewa procesów;
+     *  4. portsListening — /proc/net: TCP LISTEN na portach panelu/API oraz
+     *     bridge-5532, związany UDP 19132 (Bedrock). PRoot nie wirtualizuje
+     *     sieci — goście bindują na stosie hosta — więc to sygnał życia w
+     *     100% niezależny od argv (w incydencie panel 127.0.0.1:8080 cały
+     *     czas nasłuchiwał i serwował ruch gracza przez bridge).
+     *
+     * uncertain (brak dostępu do /proc) → alive() == true: auto-stop wolno
+     * wykonać wyłącznie przy PEWNOŚCI, że nic nie działa.
+     */
+    public EnvStatus environmentStatus() {
+        EnvStatus st = new EnvStatus();
+        Process p = process;
+        st.prootHandle = p != null && isProcAlive(p);
+        String rootfs = paths.ubuntu.getAbsolutePath();
+        String cur = paths.current.getAbsolutePath();
+        File[] entries = new File("/proc").listFiles();
+        if (entries == null) { st.uncertain = true; return st; }
+        int me = android.os.Process.myPid();
+        for (File d : entries) {
+            String name = d.getName();
+            if (!name.matches("[0-9]+")) continue;
+            int pid;
+            try { pid = Integer.parseInt(name); } catch (NumberFormatException e) { continue; }
+            if (pid == me) continue;
+            String cmdline = readCmdline(pid);
+            if (cmdline.length() == 0) continue; // inny UID (EACCES) albo zombie
+            if (cmdline.contains(rootfs) || cmdline.contains(cur)) st.envProcs++;
+            if (!st.javaProcess) {
+                for (String tok : cmdline.split(" ")) {
+                    String t = tok.trim();
+                    if (t.equals("java") || t.endsWith("/java")) { st.javaProcess = true; break; }
+                }
+            }
+        }
+        st.portsListening = servicePortsListening();
+        return st;
+    }
+
+    /** true, gdy cokolwiek ze środowiska serwera działa albo detekcja jest niepewna. */
+    public boolean environmentRunning() {
+        try { return environmentStatus().alive(); }
+        catch (Throwable t) { return true; } // fail-safe: wątpliwość → nigdy nie zatrzymuj
+    }
+
+    /**
+     * Czy serwer Java (JVM Fabric/Minecraft) działa: PEŁNY skan /proc z
+     * tokenem binarki „java”. PRoot nie przepisuje argv potomków, więc cmdline
+     * JVM-a pokazuje ścieżki gościa („/usr/bin/java …” albo „java …”) i filtr
+     * po host-ścieżkach rootfs (findEnvProcesses) JVM-a NIE WIDZI — stąd skan
+     * wszystkich procesów tego samego UID bez filtra ścieżek.
      * Używane przez auto-stop idle: java ON → nigdy nie zatrzymuj serwera.
      */
     public boolean javaServerRunning() {
-        for (int pid : findEnvProcesses()) {
-            for (String tok : readCmdline(pid).split(" ")) {
-                String t = tok.trim();
-                if (t.equals("java") || t.endsWith("/java")) return true;
+        return environmentStatus().javaProcess;
+    }
+
+    /**
+     * Czy porty serwisowe środowiska są zajęte: TCP w stanie LISTEN („0A” w
+     * /proc/net/tcp{,6}) dla panelu i ApiPort oraz bridge-5532 (te same porty
+     * co hasExternalConnections), plus UDP 19132 (Bedrock — UDP nie ma stanu
+     * LISTEN; każdy wpis w /proc/net/udp{,6} to związany socket). Format
+     * local_address identyczny jak w hasExternalConnections (HEX „AABBCCDD:1F90”).
+     * Brak dostępu do /proc/net → false (ten sygnał niedostępny; pozostałe
+     * sygnały environmentStatus() decydują).
+     */
+    public boolean servicePortsListening() {
+        String[] ports = {
+                String.valueOf(prefs.panelPort()), String.valueOf(prefs.apiPort()), "5532"};
+        if (procNetPortMatch(new String[]{"/proc/net/tcp", "/proc/net/tcp6"}, ports, true)) return true;
+        return procNetPortMatch(new String[]{"/proc/net/udp", "/proc/net/udp6"},
+                new String[]{"19132"}, false);
+    }
+
+    /** Szukaj portu w local_address (parts[1]); requireListen → tylko stan „0A”. */
+    private static boolean procNetPortMatch(String[] files, String[] ports, boolean requireListen) {
+        for (String f : files) {
+            java.io.BufferedReader br = null;
+            try {
+                br = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(new FileInputStream(f), "UTF-8"), 8192);
+                String line;
+                while ((line = br.readLine()) != null) {
+                    String[] parts = line.trim().split("\\s+");
+                    if (parts.length < 10) continue;
+                    if (requireListen && !parts[3].equals("0A")) continue; // 0A = TCP LISTEN
+                    if (isServicePort(parts[1], ports)) return true;
+                }
+            } catch (Exception ignore) {
+                // brak dostępu do /proc/net → ten sygnał niedostępny
+            } finally {
+                try { if (br != null) br.close(); } catch (Exception ignore) {}
             }
         }
         return false;

@@ -502,12 +502,34 @@ public class ApaceService extends Service {
             idleSkipLog("Patcher page was open — patch job may still be running (" + source + ")");
             return;
         }
-        if (android.os.SystemClock.elapsedRealtime() - lastAppVisibleAt < IDLE_STOP_MS) return;
-        if (engine.javaServerRunning()) {            // serwer gry działa w tle → nigdy
-            idleSkipLog("Minecraft (Java) server is running in background (" + source + ")");
+        long idleMs = android.os.SystemClock.elapsedRealtime() - lastAppVisibleAt;
+        if (idleMs < IDLE_STOP_MS) return;
+
+        // FIX (incydent 2026-11-28 19:09): auto-stop zabił ŻYWE środowisko
+        // (aktywny gracz, panel serwował ruch na 127.0.0.1:8080), bo stary
+        // javaServerRunning() przeglądał tylko procesy findEnvProcesses() —
+        // cmdline z HOST-ścieżkami rootfs/current — a PRoot nie przepisuje
+        // argv potomków, więc JVM wewnątrz proot pokazuje w cmdline wyłącznie
+        // ścieżki GOŚCIA („/usr/bin/java …”, „/apace/…”) i był niewidoczny.
+        // Od teraz auto-stop wymaga PEWNOŚCI, że środowisko nie działa:
+        // environmentStatus() zlicza niezależne sygnały życia (uchwyt proot,
+        // procesy środowiska, binarna „java” w pełnym skanie /proc, nasłuch
+        // portów serwisowych); „uncertain” (brak /proc) → alive()==true →
+        // NIE zatrzymuj. Auto-stop służy wyłącznie stanowi „nic nie działa”.
+        ServerEngine.EnvStatus env = engine.environmentStatus();
+        boolean ext = engine.hasExternalConnections();
+        // Diagnostyka: dokładne wartości przy każdej decyzji (przed vetem i stopem).
+        log("[mobile] Auto-stop decision (" + source + "): serverAlive=" + env.alive()
+                + " (prootHandle=" + env.prootHandle + " envProcs=" + env.envProcs
+                + " javaOn=" + env.javaProcess + " portsUp=" + env.portsListening
+                + (env.uncertain ? " uncertain=true" : "") + ")"
+                + " idleMinutes=" + (idleMs / 60000L) + " clients=" + (ext ? 1 : 0));
+        if (env.alive()) {                           // serwer żyje → NIGDY nie zatrzymuj
+            idleSkipLog("server environment is actually running — auto-stop vetoed, "
+                    + "fail-safe (" + source + ")");
             return;
         }
-        if (engine.hasExternalConnections()) {       // aktywny klient z zewnątrz → nie zatrzymuj
+        if (ext) {                                   // aktywny klient z zewnątrz → nie zatrzymuj
             idleSkipLog("external client connected (game/panel in LAN) (" + source + ")");
             return;
         }
