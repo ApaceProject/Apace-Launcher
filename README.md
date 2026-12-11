@@ -6,7 +6,6 @@
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License"></a>
   <img src="https://img.shields.io/github/stars/ApaceProject/Apace-Launcher?style=flat-square" alt="GitHub Stars">
   <img src="https://img.shields.io/github/downloads/ApaceProject/Apace-Launcher/total?style=flat-square" alt="GitHub Downloads">
-  <a href="https://github.com/ApaceProject/Apace-Launcher/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/ApaceProject/Apace-Launcher/build.yml?style=flat-square" alt="Build APK"></a>
   <a href="https://discord.gg/5K8HJukMSX"><img src="https://img.shields.io/badge/Discord-join_us-5865F2?logo=discord&logoColor=white&style=flat-square" alt="Discord"></a>
 </p>
 
