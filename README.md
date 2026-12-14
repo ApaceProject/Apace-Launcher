@@ -16,13 +16,6 @@
 > [!NOTE]
 > **Requirements:** ARM64 phone (`arm64-v8a`) · Android 8.0+ · ~3 GB first-install download · ~3.5 GB free space.
 
-> [!TIP]
-> ### 📦 Download
-> - **[Actions → Build APK](https://github.com/ApaceProject/Apace-Launcher/actions/workflows/build.yml)** — the latest run's **artifact `ApaceLauncher`** contains the APK (GitHub wraps it in a zip — unzip and install)
-> - **[Actions → Release APK](https://github.com/ApaceProject/Apace-Launcher/actions/workflows/release.yml)** — manual workflow: run it with a tag (e.g. `v1.1.0`) to publish a proper [Release](https://github.com/ApaceProject/Apace-Launcher/releases) with the `.apk` attached
->
-> The APK is signed with the same key on every build, so it installs over an older version as a normal update.
-
 ## How it works
 
 | Step | What happens |
