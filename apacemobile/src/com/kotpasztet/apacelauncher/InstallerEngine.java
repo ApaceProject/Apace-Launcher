@@ -112,25 +112,27 @@ public final class InstallerEngine {
         // ── 4. Środowisko: Dev = obraz ghcr.io (pełny filesystem obrazu),
         //       Main = ubuntu-base + apt + Java + .NET (bez zmian) ───────────
         String channel = prefs.channel();
+        boolean imageChannel = "dev".equals(channel) || "legacy".equals(channel);
+        String imgTag = "legacy".equals(channel) ? GitHubApi.GHCR_TAG_LEGACY : GitHubApi.GHCR_TAG;
         String tag = null; String assetName = null; String assetUrl = null;
         String revision = null; String rootfsKey = null;
-        if ("dev".equals(channel)) {
-            // Dev: instalujemy SYSTEMOWĄ część obrazu ghcr.io/apaceproject/apace:dev
+        if (imageChannel) {
+            // Dev/Legacy: instalujemy SYSTEMOWĄ część obrazu ghcr.io/apaceproject/apace:<tag>
             // jako rootfs (Ubuntu 24.04 + Java 17 + .NET 10 + aapt2/zipalign +
             // android-framework + PowerShell — dokładnie to, co ma obraz dockera)
             // oraz APLIKACYJNĄ część („/app”) jako pliki programu Apace.
             GitHubApi.DevBuild dev;
-            stage(4, "Resolving ghcr.io/apaceproject/apace:dev");
+            stage(4, "Resolving ghcr.io/apaceproject/apace:" + imgTag);
             try {
-                dev = GitHubApi.latestDevBuild();
+                dev = GitHubApi.latestDevBuild(imgTag);
             } catch (Exception e) {
-                throw new Exception("ghcr.io/apaceproject/apace:dev: " + e.getMessage(), e);
+                throw new Exception("ghcr.io/apaceproject/apace:" + imgTag + ": " + e.getMessage(), e);
             }
             cb.detail("image commit " + dev.version
                     + (dev.revision != null ? " (" + dev.revision + ")" : "")
                     + (dev.created != null && dev.created.length() >= 16
                         ? ", built " + dev.created.substring(0, 16).replace('T', ' ') + " UTC" : ""));
-            stage(4, "Downloading the dev image ("
+            stage(4, "Downloading the " + imgTag + " image ("
                     + ((dev.systemSize + dev.appSize) >> 20) + " MB, layers cached for updates)");
             DevImage.downloadLayers(dev, paths, new DevImage.Progress() {
                 public void percent(float p) { cb.percent(p); }
@@ -163,7 +165,7 @@ public final class InstallerEngine {
                 public void note(String line) { cb.detail(line); }
             });
             tag = dev.version;
-            assetName = "ghcr.io/apaceproject/apace:dev";
+            assetName = "ghcr.io/apaceproject/apace:" + imgTag;
             assetUrl = "ghcr-image:" + dev.appKey;
             revision = dev.revision;
             rootfsKey = dev.systemKey;
@@ -255,7 +257,7 @@ public final class InstallerEngine {
         }
 
         // ── 9. Pliki Apace — Dev rozpakował już warstwy /app powyżej ────────
-        if (!"dev".equals(channel)) {
+        if (!imageChannel) {
             stage(9, "Downloading Apace (Main channel — GitHub Releases)");
             GitHubApi.Release rel;
             try {

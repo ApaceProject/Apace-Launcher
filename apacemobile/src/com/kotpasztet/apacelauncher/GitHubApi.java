@@ -33,10 +33,12 @@ public final class GitHubApi {
 
     public static final String REPO = "ApaceProject/Apace";
 
-    // ── Kanał Dev: obraz ghcr.io/apaceproject/apace:dev ───────────────────
-    // Publikowany przez workflow docker-image-dev.yml przy każdym pushu do dev.
+    // ── Kanały obrazowe: ghcr.io/apaceproject/apace:<tag> ─────────────────
+    // :dev — publikowany przez docker-image-dev.yml przy każdym pushu do dev;
+    // :legacy — publikowany przez docker-image-legacy.yml przy każdym pushu do legacy.
     public static final String GHCR_IMAGE = "apaceproject/apace";
     public static final String GHCR_TAG = "dev";
+    public static final String GHCR_TAG_LEGACY = "legacy";
 
     public static class Asset {
         public String name;
@@ -188,9 +190,14 @@ public final class GitHubApi {
      * docker-compose-v2” jest pomijana (docker na telefonie jest bezużyteczny).
      */
     public static DevBuild latestDevBuild() throws Exception {
-        String tok = ghcrToken();
+        return latestDevBuild(GHCR_TAG);
+    }
+
+    /** Obraz dowolnego kanału CI (dev / legacy) — przepływ identyczny, zmienia się tylko tag. */
+    public static DevBuild latestDevBuild(String tag) throws Exception {
+        String tok = ghcrToken(tag);
         java.net.HttpURLConnection c = ghcrOpen(tok,
-                "https://ghcr.io/v2/" + GHCR_IMAGE + "/manifests/" + GHCR_TAG,
+                "https://ghcr.io/v2/" + GHCR_IMAGE + "/manifests/" + tag,
                 "application/vnd.oci.image.index.v1+json,"
                         + "application/vnd.docker.distribution.manifest.list.v2+json");
         int code = c.getResponseCode();
@@ -212,7 +219,7 @@ public final class GitHubApi {
             }
         }
         if (armDigest == null) {
-            throw new Exception("ghcr.io/" + GHCR_IMAGE + ":" + GHCR_TAG
+            throw new Exception("ghcr.io/" + GHCR_IMAGE + ":" + tag
                     + " has no linux/arm64 manifest");
         }
         JSONObject man = new JSONObject(ghcrGet(tok,
@@ -315,12 +322,17 @@ public final class GitHubApi {
 
     /** HEAD brancha dev w repozytorium Apace — referencja „najnowszego commita”. */
     public static DevCommit latestDevCommit() throws Exception {
-        String body = fetchCached("https://api.github.com/repos/" + REPO + "/commits/dev");
+        return latestDevCommit("dev");
+    }
+
+    /** HEAD dowolnego brancha obrazu (dev / legacy) — referencja „najnowszego commita”. */
+    public static DevCommit latestDevCommit(String branch) throws Exception {
+        String body = fetchCached("https://api.github.com/repos/" + REPO + "/commits/" + branch);
         JSONObject o = new JSONObject(body);
         DevCommit out = new DevCommit();
         out.sha = o.optString("sha", null);
         if (out.sha == null || out.sha.length() < 8) {
-            throw new Exception("GitHub API: no sha for dev branch HEAD");
+            throw new Exception("GitHub API: no sha for " + branch + " branch HEAD");
         }
         try {
             out.date = o.getJSONObject("commit").getJSONObject("committer").getString("date");
@@ -330,6 +342,11 @@ public final class GitHubApi {
 
     /** Świeży anonimowy token pull ghcr.io (bloby OCI wymagają Bearer). */
     public static String ghcrToken() throws Exception {
+        return ghcrToken(GHCR_TAG);
+    }
+
+    /** Wariant z tagiem — komunikat o błędzie wskazuje właściwy obraz. */
+    public static String ghcrToken(String tag) throws Exception {
         java.net.HttpURLConnection c = Downloader.open(
                 "https://ghcr.io/token?scope=repository:" + GHCR_IMAGE + ":pull");
         int code = c.getResponseCode();
@@ -339,7 +356,7 @@ public final class GitHubApi {
             // naprawą jest ustawienie widoczności pakietu na Public.
             // 1. linia musi się zmieścić w 120 znakach (firstLine() w MainActivity).
             throw new Exception("GHCR token: HTTP " + code + " — ghcr.io/"
-                    + GHCR_IMAGE + ":" + GHCR_TAG + " is private or missing; server admin"
+                    + GHCR_IMAGE + ":" + tag + " is private or missing; server admin"
                     + " must make the package public\n"
                     + "(GitHub → org → Packages → apace → Package settings → Change visibility)");
         }

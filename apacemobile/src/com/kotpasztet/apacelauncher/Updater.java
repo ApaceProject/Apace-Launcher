@@ -11,7 +11,9 @@ import java.util.List;
 
 /**
  * Aktualizacje Apace (specyfikacja 7): kanał Stable/Main = GitHub Releases,
- * kanał Dev = obraz ghcr.io/apaceproject/apace:dev (anonimowy pull OCI).
+ * kanał Dev = obraz ghcr.io/apaceproject/apace:dev (anonimowy pull OCI),
+ * kanał Legacy = obraz ghcr.io/apaceproject/apace:legacy (ten sam przepływ OCI,
+ * build z brancha legacy).
  *
  * Od 1.1.8 aktualizacja Dev stosuje PEŁNY filesystem obrazu:
  *  - warstwy systemowe (Ubuntu 24.04 + Java 17 + .NET 10 + aapt2/zipalign +
@@ -67,9 +69,9 @@ public final class Updater {
         public String assetUrl;
         public String sha256;
         public String message;
-        public String headShort;        // dev: krótki SHA HEAD brancha dev (gdy znany)
-        public boolean headUnavailable; // dev: HEAD niedostępny (np. limit API)
-        public boolean ciPending;       // dev: obraz starszy niż HEAD (CI nie zbudował)
+        public String headShort;        // obrazowe (dev/legacy): krótki SHA HEAD brancha
+        public boolean headUnavailable; // obrazowe: HEAD niedostępny (np. limit API)
+        public boolean ciPending;       // obrazowe: obraz starszy niż HEAD (CI nie zbudował)
     }
 
     /** Cache wyników sprawdzenia (auto-checki) — TTL krótszy niż auto-recheck. */
@@ -117,13 +119,18 @@ public final class Updater {
         CheckResult r = new CheckResult();
         r.current = InstallerEngine.readVersion(paths);
         try {
-            if ("dev".equals(prefs.channel())) {
-                // Kanał Dev: najnowszy obraz ghcr.io/apaceproject/apace:dev
-                GitHubApi.DevBuild dev = GitHubApi.latestDevBuild();
+            String channel = prefs.channel();
+            boolean legacyChannel = "legacy".equals(channel);
+            if ("dev".equals(channel) || legacyChannel) {
+                // Kanały obrazowe (Dev/Legacy): najnowszy obraz ghcr.io/apaceproject/apace:<tag>
+                String tag = legacyChannel ? GitHubApi.GHCR_TAG_LEGACY : GitHubApi.GHCR_TAG;
+                String branch = legacyChannel ? "legacy" : "dev";
+                String branchLabel = legacyChannel ? "Legacy" : "Dev";
+                GitHubApi.DevBuild dev = GitHubApi.latestDevBuild(tag);
                 r.latest = dev.version;
                 r.assetUrl = "ghcr-image:" + dev.appKey;
                 StringBuilder m = new StringBuilder(
-                        "Source: ghcr.io/apaceproject/apace:dev\nImage commit: ").append(dev.version);
+                        "Source: ghcr.io/apaceproject/apace:" + tag + "\nImage commit: ").append(dev.version);
                 if (dev.created != null && dev.created.length() >= 16) {
                     m.append(" (built ").append(dev.created.substring(0, 16).replace('T', ' '))
                             .append(" UTC)");
@@ -138,10 +145,10 @@ public final class Updater {
                             + "will be refreshed on update");
                 }
                 try {
-                    GitHubApi.DevCommit head = GitHubApi.latestDevCommit();
+                    GitHubApi.DevCommit head = GitHubApi.latestDevCommit(branch);
                     String headShort = head.sha.substring(0, Math.min(12, head.sha.length()));
                     r.headShort = headShort;
-                    m.append("\nDev branch HEAD: ").append(headShort);
+                    m.append("\n").append(branchLabel).append(" branch HEAD: ").append(headShort);
                     boolean imageHasHead = dev.revision != null && dev.revision.length() >= 12
                             && head.sha.regionMatches(true, 0, dev.revision, 0, 12);
                     long builtAt = dev.created != null ? parseIso(dev.created) : -1;
@@ -153,7 +160,8 @@ public final class Updater {
                     } else {
                         r.ciPending = true;
                         m.append("\nCI has NOT built ").append(headShort)
-                                .append(" yet — the newest image is older than the dev branch HEAD.")
+                                .append(" yet — the newest image is older than the ")
+                                .append(branch).append(" branch HEAD.")
                                 .append("\nThe launcher re-checks automatically every ")
                                 .append(DEV_RECHECK_MS / 60000L).append(" min while it is open.");
                     }
@@ -280,18 +288,20 @@ public final class Updater {
     }
 
     /**
-     * Kanał Dev: pełny filesystem obrazu ghcr.io/apaceproject/apace:dev.
+     * Kanał obrazowy (Dev/Legacy): pełny filesystem obrazu ghcr.io/apaceproject/apace:<tag>.
      * Warstwy systemowe → rootfs (z pominięciem docker.io i /app), warstwy /app
      * → katalog programu. Gdy „rootfsKey” z markera zgadza się z warstwami
      * systemowymi obrazu, rootfs nie jest przebudowywany (tylko /app).
      */
     private void runDevUpdate(String expectedAppKey, String version, ProgressListener cb) throws Exception {
-        // 1. Rozwiązanie obrazu na żywo (świeży token ghcr)
-        cb.phase("Resolving ghcr.io/apaceproject/apace:dev");
-        GitHubApi.DevBuild img = GitHubApi.latestDevBuild();
+        // 1. Rozwiązanie obrazu na żywo (świeży token ghcr) — tag wg kanału (dev/legacy)
+        boolean legacyChannel = "legacy".equals(prefs.channel());
+        String tag = legacyChannel ? GitHubApi.GHCR_TAG_LEGACY : GitHubApi.GHCR_TAG;
+        cb.phase("Resolving ghcr.io/apaceproject/apace:" + tag);
+        GitHubApi.DevBuild img = GitHubApi.latestDevBuild(tag);
         if (expectedAppKey != null && expectedAppKey.length() > 0
                 && !expectedAppKey.equals(img.appKey)) {
-            throw new Exception("The dev image changed while you were reviewing it "
+            throw new Exception("The " + tag + " image changed while you were reviewing it "
                     + "(a newer build was published). Run the update check again — "
                     + "it will pick up the newest build.");
         }
@@ -375,7 +385,8 @@ public final class Updater {
             // 7. Konfiguracja + marker wersji (z rootfsKey i rewizją obrazu)
             cb.phase("Configuration");
             new InstallerEngine(ctx, prefs, paths, noop())
-                    .finalizeInstall(version, "ghcr-image:" + img.appKey, "dev",
+                    .finalizeInstall(version, "ghcr-image:" + img.appKey,
+                            legacyChannel ? "legacy" : "dev",
                             img.revision, img.systemKey);
 
             // 8. Smoke test: launcher + java + dotnet; obecność aapt2 tylko logujemy

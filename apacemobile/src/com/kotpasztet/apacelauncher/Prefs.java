@@ -36,7 +36,8 @@ public final class Prefs {
 
     /**
      * Kanał aktualizacji Apace: "main" = GitHub Releases (stabilny),
-     * "dev" = obraz ghcr.io/apaceproject/apace:dev (build z brancha dev).
+     * "dev" = obraz ghcr.io/apaceproject/apace:dev (build z brancha dev),
+     * "legacy" = obraz ghcr.io/apaceproject/apace:legacy (build z brancha legacy).
      * Migracja starych wartości ("stable"→"main", stare "main"=dev-build→"dev").
      */
     public String channel() {

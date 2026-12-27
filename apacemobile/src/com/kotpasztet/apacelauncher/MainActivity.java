@@ -64,6 +64,7 @@ public class MainActivity extends Activity {
 
     private static final int CH_MAIN = 0; // prefs "main" — GitHub Releases (stable)
     private static final int CH_DEV  = 1; // prefs "dev"  — obraz ghcr.io/apaceproject/apace:dev
+    private static final int CH_LEGACY = 2; // prefs "legacy" — obraz ghcr.io/apaceproject/apace:legacy
 
     private Paths paths;
     private Prefs prefs;
@@ -493,9 +494,10 @@ public class MainActivity extends Activity {
         card.addView(label("CHANNEL"));
         final String[] chItems = {
                 "Main — stable release (recommended)",
-                "Dev — official Apace dev build (dev branch)"
+                "Dev — official Apace dev build (dev branch)",
+                "Legacy — legacy build (legacy branch)"
         };
-        final int[] channelIdx = { "dev".equals(prefs.channel()) ? CH_DEV : CH_MAIN };
+        final int[] channelIdx = { channelIndexOf(prefs.channel()) };
         final Button chBtn = mcButton(chItems[channelIdx[0]], false);
         chBtn.setAllCaps(false);
         chBtn.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
@@ -519,7 +521,7 @@ public class MainActivity extends Activity {
         Button install = mcButton("Install Apace", true);
         install.setTextSize(15);
         install.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
-            String ch = channelIdx[0] == CH_DEV ? "dev" : "main";
+            String ch = channelValueOf(channelIdx[0]);
             prefs.channel(ch);
             confirm("Install Apace?",
                     "The app will download the environment: Ubuntu ARM64, Java 17, .NET 10 "
@@ -618,15 +620,15 @@ public class MainActivity extends Activity {
         slp.topMargin = dp(18);
         card.addView(sp, slp);
         if (interruptable) {
-            // Przerwanie ładowania = stop serwera + przełączenie kanału dev ↔ main
-            // (następny check/start pobierze build z drugiego kanału).
-            final boolean toDev = !"dev".equals(prefs.channel());
-            Button abort = mcButton(toDev
-                    ? "Interrupt — switch to Dev (dev build)"
-                    : "Interrupt — switch to Main (stable)", false);
+            // Przerwanie ładowania = stop serwera + przełączenie kanału w cyklu
+            // main → dev → legacy → main (następny check/start pobierze build
+            // z następnego kanału).
+            final String next = nextChannel(prefs.channel());
+            final String nextLabel = channelLabel(next);
+            Button abort = mcButton("Interrupt — switch to " + nextLabel, false);
             abort.setAllCaps(false);
             abort.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
-                final String chName = toDev ? "Dev (dev build)" : "Main (stable)";
+                final String chName = nextLabel;
                 // Podwójne potwierdzenie + ostrzeżenia (spec użytkownika)
                 confirm("Interrupt and switch to " + chName + "?",
                         "WARNING: the server will be stopped immediately — this load "
@@ -640,10 +642,9 @@ public class MainActivity extends Activity {
                                             + "The channel change is saved right away "
                                             + "(switch back any time: Back → Update Apace).",
                                     new Runnable() { public void run() {
-                                        prefs.channel(toDev ? "dev" : "main");
+                                        prefs.channel(next);
                                         Toast.makeText(MainActivity.this,
-                                                toDev ? "Channel switched to Dev (dev build)"
-                                                      : "Channel switched to Main (stable)",
+                                                "Channel switched to " + nextLabel,
                                                 Toast.LENGTH_LONG).show();
                                         // przerwane ładowanie — nie startujemy po checku
                                         // (checkWaiter nigdy nie odpali ACTION_START)
@@ -1138,7 +1139,7 @@ public class MainActivity extends Activity {
 
     /**
      * Menu (Back) — tylko to, czego panel WWW nie ma: aktualizacje Apace
-     * (kanał dev/main) i licencje. Stop, konsola, backup i ustawienia
+     * (kanał main/dev/legacy) i licencje. Stop, konsola, backup i ustawienia
      * są dostępne w samym panelu.
      */
     private void openMenu() {
@@ -1205,56 +1206,99 @@ public class MainActivity extends Activity {
         performUpdateCheck(result, apply, true); // auto-check od razu po otwarciu (live)
     }
 
-    /** Wybór kanału w dialogu aktualizacji: Main (GitHub Releases) | Dev (ghcr :dev). */
+    /** prefs → indeks CH_* (main=0, dev=1, legacy=2). */
+    private static int channelIndexOf(String ch) {
+        if ("dev".equals(ch)) return CH_DEV;
+        if ("legacy".equals(ch)) return CH_LEGACY;
+        return CH_MAIN;
+    }
+
+    /** Indeks CH_* → wartość prefs ("main"/"dev"/"legacy"). */
+    private static String channelValueOf(int idx) {
+        switch (idx) {
+            case CH_DEV: return "dev";
+            case CH_LEGACY: return "legacy";
+            default: return "main";
+        }
+    }
+
+    /** Etykieta kanału do UI: „Main (stable)” / „Dev (dev build)” / „Legacy (legacy build)”. */
+    private static String channelLabel(String ch) {
+        if ("dev".equals(ch)) return "Dev (dev build)";
+        if ("legacy".equals(ch)) return "Legacy (legacy build)";
+        return "Main (stable)";
+    }
+
+    /** Cykl przełączania kanału przy przerwaniu ładowania: main → dev → legacy → main. */
+    private static String nextChannel(String ch) {
+        if ("main".equals(ch)) return "dev";
+        if ("dev".equals(ch)) return "legacy";
+        return "main";
+    }
+
+    /** Wybór kanału w dialogu aktualizacji: Main (GitHub Releases) | Dev (ghcr :dev) | Legacy (ghcr :legacy). */
     private LinearLayout channelPicker(final TextView info, final String cur,
                                        final TextView result, final Button apply) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         final Button main = mcButton("Main (stable)", false);
         final Button dev = mcButton("Dev (dev build)", false);
+        final Button legacy = mcButton("Legacy (legacy build)", false);
         main.setAllCaps(false);
         dev.setAllCaps(false);
-        paintChannelChips(main, dev);
+        legacy.setAllCaps(false);
+        paintChannelChips(main, dev, legacy);
         main.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
             if (!"main".equals(prefs.channel())) {
                 prefs.channel("main");
-                channelChanged(info, cur, main, dev, result, apply);
+                channelChanged(info, cur, main, dev, legacy, result, apply);
             }
         }});
         dev.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
             if (!"dev".equals(prefs.channel())) {
                 prefs.channel("dev");
-                channelChanged(info, cur, main, dev, result, apply);
+                channelChanged(info, cur, main, dev, legacy, result, apply);
+            }
+        }});
+        legacy.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            if (!"legacy".equals(prefs.channel())) {
+                prefs.channel("legacy");
+                channelChanged(info, cur, main, dev, legacy, result, apply);
             }
         }});
         LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        lp1.setMargins(0, dp(14), dp(6), 0);
+        lp1.setMargins(0, dp(14), dp(4), 0);
         row.addView(main, lp1);
         LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        lp2.setMargins(dp(6), dp(14), 0, 0);
+        lp2.setMargins(dp(4), dp(14), dp(4), 0);
         row.addView(dev, lp2);
+        LinearLayout.LayoutParams lp3 = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lp3.setMargins(dp(4), dp(14), 0, 0);
+        row.addView(legacy, lp3);
         return row;
     }
 
     private void channelChanged(TextView info, String cur, Button main, Button dev,
-                                TextView result, Button apply) {
-        paintChannelChips(main, dev);
+                                 Button legacy, TextView result, Button apply) {
+        paintChannelChips(main, dev, legacy);
         info.setText(channelInfoLine(cur));
         performUpdateCheck(result, apply, true);
     }
 
-    private void paintChannelChips(Button main, Button dev) {
-        boolean isDev = "dev".equals(prefs.channel());
-        main.setAlpha(isDev ? 0.45f : 1f);
-        dev.setAlpha(isDev ? 1f : 0.45f);
+    private void paintChannelChips(Button main, Button dev, Button legacy) {
+        String ch = prefs.channel();
+        main.setAlpha("main".equals(ch) ? 1f : 0.45f);
+        dev.setAlpha("dev".equals(ch) ? 1f : 0.45f);
+        legacy.setAlpha("legacy".equals(ch) ? 1f : 0.45f);
     }
 
     /** Linia „Installed / Channel” w dialogu aktualizacji. */
     private String channelInfoLine(String cur) {
         return "Installed: " + (cur != null ? cur : "—")
-                + "\nChannel: " + ("dev".equals(prefs.channel()) ? "Dev (dev-build)" : "Main (stable)");
+                + "\nChannel: " + channelLabel(prefs.channel());
     }
 
     /** Krótka linia stanu sprawdzenia — nigdy „cicho”. */
